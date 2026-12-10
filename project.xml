@@ -1,0 +1,9 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<project>
+  <name>slog-api</name>
+  <version>0.1.0-SNAPSHOT</version>
+  <compilers>
+    <compiler><name>blaise</name><minimumVersion>0.17.0-SNAPSHOT</minimumVersion></compiler>
+  </compilers>
+  <build><packaging>library</packaging></build>
+</project>

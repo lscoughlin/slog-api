@@ -1,0 +1,103 @@
+= Using slog-api
+:toc:
+
+Use `Slog.Api` when a library needs to report an event and its caller chooses where that event goes. This guide uses a logger that prints to standard output. It requires Blaise 0.17.0-SNAPSHOT or a compatible later compiler, its matching standard library and PasBuild with Blaise support.
+
+== Run a first program
+
+From the repository root, build the library and create a directory for the example.
+
+[source,sh]
+----
+pasbuild compile --compiler "$(command -v blaise)"
+mkdir -p target
+----
+
+Save this program as `target/demo.pas`. The library routine `ProcessOrder` accepts the abstract logger, so a caller can also supply a file or asynchronous backend.
+
+[source,pascal]
+----
+program Demo;
+
+uses Slog.Api;
+
+type
+  TDemoLogger = class(TLogger)
+  protected
+    function IsEnabled(Level: TLogLevel): Boolean; override;
+    procedure Emit(const Entry: TLogRecord); override;
+  end;
+
+function TDemoLogger.IsEnabled(Level: TLogLevel): Boolean;
+begin
+  Result := Level >= llInfo;
+end;
+
+procedure TDemoLogger.Emit(const Entry: TLogRecord);
+begin
+  WriteLn(Entry.Context['request'], ' ', Entry.Text);
+end;
+
+procedure ProcessOrder(const Logger: TLogger);
+var
+  Request: TLogContext;
+  Scope: TLogging;
+begin
+  Request := Logger.Context();
+  Request['request'] := 'order-17';
+  Scope := Logger.At(llInfo, 'checkout');
+  Scope.OnExit(function(): string begin Result := 'finished'; end);
+  Logger.At(llDebug).Log(function(): string begin Result := 'details'; end);
+  Scope.Log(function(): string begin Result := 'accepted'; end);
+  Scope := nil;
+end;
+
+begin
+  ProcessOrder(TDemoLogger.Create());
+end.
+----
+
+Compile from the same directory and run the program.
+
+[source,sh]
+----
+blaise --source target/demo.pas --unit-path src/main/pascal --output target/demo
+./target/demo
+----
+
+[source,text]
+----
+order-17 checkout
+order-17 accepted
+order-17 finished
+----
+
+To consume the units from another Blaise project, add the path to this package's `src/main/pascal` to that project's PasBuild `build/unitPaths` or pass it to the compiler with `--unit-path`.
+
+== Use the application's default logger
+
+When the application links a backend that registers a provider, call `DefaultLogger()` from `Slog.Api` to obtain its shared logger. Check for `nil` in a library that also runs in programs without a provider. You can still pass a particular `TLogger` to a routine to select its destination explicitly.
+
+A backend calls `RegisterDefaultLogProvider(Name, @CreateLogger)` from unit initialization. The function takes a nonempty name and a parameterless factory returning a `TLogger`. The first accepted factory runs once. The API retains its result and returns the same instance on subsequent lookups. A second registration returns `False` and writes the two provider names to standard error. Only the winning factory opens its destinations.
+
+== Choose the scope and lifetime
+
+`Logger.At(Level)` returns a handle for ordinary messages. `Logger.At(Level, ScopeName)` also emits an `lkEnter` record immediately when admitted. Levels in increasing severity are `llTrace`, `llDebug`, `llInfo`, `llWarn` and `llError`. Keep expensive work inside the function passed to `Log`. A disabled handle is safe to use and skips the function body.
+
+`Log(Message)` evaluates the supplier once and emits `lkMessage`. `Enter(Message)` is an alias for that same operation. In an exception handler, use `Log(E, Message)` or `Enter(E, Message)` to attach the caught exception to the record. Supplier and output exceptions during ordinary logging propagate to the caller.
+
+For values already in hand, pass a format string and an argument list. For example, `Logger.At(llInfo).Log('message %s:%s', ['one', 2])` emits `message one:2` when admitted. A disabled handle skips `Format`. Blaise evaluates the argument expressions before calling `Log`, so use a supplier to defer expensive argument computation as well. To attach a caught exception, use `Logger.At(llError).Log(E, 'message %s:%s', ['one', 2])`.
+
+Register a final message with `OnExit`. A second registration replaces the first. The last ARC reference to the handle triggers evaluation and emits `lkLeave`. Copies of the handle prolong the scope. In the example, clearing `Scope` emits the leave while the request context is still active. Errors from the exit supplier or its output are suppressed during destruction.
+
+== Attach and read context
+
+Hold the result of `Logger.Context()` and assign string values by key. Each call creates a new layer in the current fibre or thread root. An inner layer can shadow an outer key. Releasing a layer removes its bindings even if another layer is still live. Newly spawned fibres and threads start with empty context. Set any request identifiers they need inside their own execution context.
+
+Each event captures the visible keys when it is emitted. A backend can keep a copy of the record and read that snapshot later. `Entry.Context['request']` yields an empty string for a missing key. Use `Entry.Context.TryGetValue('request', Value)` to distinguish a missing key from an explicitly empty value.
+
+== Implement a backend
+
+Override `IsEnabled` and `Emit` as in the example. Override `IsEnabledFor(Level, ScopeName)` for scope-specific admission. Its default calls `IsEnabled`. The empty scope name selects root admission. Both overloads of `At` check once, so a handle retains its original decision.
+
+`Emit` receives the level, event kind, `TInstant` timestamp, optional exception, text, scope name and context snapshot. It runs synchronously on the caller. A backend that queues work should copy the managed record before returning and serialize shared output when multiple producers use it.
