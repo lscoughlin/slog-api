@@ -47,8 +47,8 @@ begin
   Request['request'] := 'order-17';
   Logger.At(llInfo).Log('checkout');
   Scope := Logger.At(llInfo);
-  Scope.OnExit(function(): string begin Result := 'finished'; end);
-  Logger.At(llDebug).Log(function(): string begin Result := 'details'; end);
+  Scope.OnExit(() -> 'finished');
+  Logger.At(llDebug).Log(() -> 'details');
   Scope.Log('accepted');
   Scope := nil;
 end;
@@ -81,7 +81,7 @@ A backend registers once during unit initialization. Get the registered `TLogFac
 
 == Choose the scope and lifetime
 
-`TLogger.Create(Name)` binds the read-only logger name for its lifetime. `Logger.At(Level)` checks admission for that name and returns a handle silently. `Log(Text)` writes one ordinary message with the text verbatim. Levels in increasing severity are `llTrace`, `llDebug`, `llInfo`, `llWarn` and `llError`. Keep expensive work inside the function passed to `Log`. A disabled handle is safe to use and skips the function body.
+`TLogger.Create(Name)` binds the read-only logger name for its lifetime. `Logger.At(Level)` checks admission for that name and returns a handle silently. `Log(Text)` writes one ordinary message with the text verbatim. Levels in increasing severity are `llTrace`, `llDebug`, `llInfo`, `llWarn` and `llError`. Use an arrow lambda such as `() -> BuildMessage()` to defer expensive work until the handle admits the message. A disabled handle is safe to use and skips the function body.
 
 `Log(Message)` evaluates the supplier once and emits `lkMessage`. `Enter(Message)` is an alias for that same operation. In an exception handler, use `Log(E, Message)` or `Enter(E, Message)` to attach the caught exception to the record. Supplier and output exceptions during ordinary logging propagate to the caller.
 
