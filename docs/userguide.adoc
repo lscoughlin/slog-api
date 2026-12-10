@@ -35,7 +35,7 @@ end;
 
 procedure TDemoLogger.Emit(const Entry: TLogRecord);
 begin
-  WriteLn(Entry.Context['request'], ' ', Entry.Text);
+  WriteLn(Entry.ScopeName, ' ', Entry.Context['request'], ' ', Entry.Text);
 end;
 
 procedure ProcessOrder(const Logger: TLogger);
@@ -45,15 +45,16 @@ var
 begin
   Request := Logger.Context();
   Request['request'] := 'order-17';
-  Scope := Logger.At(llInfo, 'checkout');
+  Logger.At(llInfo).Log('checkout');
+  Scope := Logger.At(llInfo);
   Scope.OnExit(function(): string begin Result := 'finished'; end);
   Logger.At(llDebug).Log(function(): string begin Result := 'details'; end);
-  Scope.Log(function(): string begin Result := 'accepted'; end);
+  Scope.Log('accepted');
   Scope := nil;
 end;
 
 begin
-  ProcessOrder(TDemoLogger.Create());
+  ProcessOrder(TDemoLogger.Create('orders'));
 end.
 ----
 
@@ -67,22 +68,20 @@ blaise --source target/demo.pas --unit-path src/main/pascal --output target/demo
 
 [source,text]
 ----
-order-17 checkout
-order-17 accepted
-order-17 finished
+orders order-17 checkout
+orders order-17 accepted
+orders order-17 finished
 ----
 
 To consume the units from another Blaise project, add the path to this package's `src/main/pascal` to that project's PasBuild `build/unitPaths` or pass it to the compiler with `--unit-path`.
 
 == Use the application's default logger
 
-When the application links a backend that registers a provider, call `DefaultLogger()` from `Slog.Api` to obtain its shared logger. Check for `nil` in a library that also runs in programs without a provider. You can still pass a particular `TLogger` to a routine to select its destination explicitly.
-
-A backend calls `RegisterDefaultLogProvider(Name, @CreateLogger)` from unit initialization. The function takes a nonempty name and a parameterless factory returning a `TLogger`. The first accepted factory runs once. The API retains its result and returns the same instance on subsequent lookups. A second registration returns `False` and writes the two provider names to standard error. Only the winning factory opens its destinations.
+A backend registers once during unit initialization. Get the registered `TLogFactory` with `TLogFactory.Current()`, or use `DefaultLogger('orders')` to obtain its named logger directly. `DefaultLogger()` requests the root logger with the empty name. Both lookup functions return `nil` until a backend has registered successfully. Libraries can take a logger as an argument, as `ProcessOrder` does above.
 
 == Choose the scope and lifetime
 
-`Logger.At(Level)` returns a handle for ordinary messages. `Logger.At(Level, ScopeName)` also emits an `lkEnter` record immediately when admitted. Levels in increasing severity are `llTrace`, `llDebug`, `llInfo`, `llWarn` and `llError`. Keep expensive work inside the function passed to `Log`. A disabled handle is safe to use and skips the function body.
+`TLogger.Create(Name)` binds the read-only logger name for its lifetime. `Logger.At(Level)` checks admission for that name and returns a handle silently. `Log(Text)` writes one ordinary message with the text verbatim. Levels in increasing severity are `llTrace`, `llDebug`, `llInfo`, `llWarn` and `llError`. Keep expensive work inside the function passed to `Log`. A disabled handle is safe to use and skips the function body.
 
 `Log(Message)` evaluates the supplier once and emits `lkMessage`. `Enter(Message)` is an alias for that same operation. In an exception handler, use `Log(E, Message)` or `Enter(E, Message)` to attach the caught exception to the record. Supplier and output exceptions during ordinary logging propagate to the caller.
 
@@ -98,6 +97,50 @@ Each event captures the visible keys when it is emitted. A backend can keep a co
 
 == Implement a backend
 
-Override `IsEnabled` and `Emit` as in the example. Override `IsEnabledFor(Level, ScopeName)` for scope-specific admission. Its default calls `IsEnabled`. The empty scope name selects root admission. Both overloads of `At` check once, so a handle retains its original decision.
+Override `IsEnabled` and `Emit` as in the example. Override `IsEnabledFor(Level, ScopeName)` for scope-specific admission. Its default calls `IsEnabled`. The empty scope name selects root admission. `At` checks once, so a handle retains its original decision. A subclass with a custom constructor calls `inherited Create(AName)` to initialize the logger name.
 
 `Emit` receives the level, event kind, `TInstant` timestamp, optional exception, text, scope name and context snapshot. It runs synchronously on the caller. A backend that queues work should copy the managed record before returning and serialize shared output when multiple producers use it.
+
+To make a backend available process-wide, subclass `TLogFactory` and implement `Logger(const Name: string = ''): TLogger`. Pass the requested name to the logger constructor. A backend with buffered output or owned resources also overrides `Flush()` and `Shutdown()`. The base implementations do nothing. Override `Dropped(EmitterName)` to return a queue's overflow count if the backend supports queues. The base method raises for any name.
+
+For example, add these declarations after `TDemoLogger.Emit` in the program above.
+
+[source,pascal]
+----
+type
+  TDemoFactory = class(TLogFactory)
+  private
+    FRoot: TLogger;
+  public
+    constructor Create();
+    function Logger(const Name: string = ''): TLogger; override;
+  end;
+
+constructor TDemoFactory.Create();
+begin
+  FRoot := TDemoLogger.Create('');
+end;
+
+function TDemoFactory.Logger(const Name: string): TLogger;
+begin
+  if Name = '' then Exit(FRoot);
+  Result := TDemoLogger.Create(Name);
+end;
+
+function CreateDemoFactory(): TLogFactory;
+begin
+  Result := TDemoFactory.Create();
+end;
+----
+
+Replace the program's final block with the following. In a backend unit, put the registration call in the unit's `initialization` section.
+
+[source,pascal]
+----
+begin
+  TLogFactory.RegisterProvider('demo', @CreateDemoFactory);
+  ProcessOrder(DefaultLogger('orders'));
+end.
+----
+
+The first registration returns `True` and publishes the factory returned by its callback. A second registration returns `False` and writes both provider names to standard error. Only the winning callback opens destinations. A callback that raises or returns `nil` releases the slot and reports the failure to its caller.

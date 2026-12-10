@@ -4,13 +4,15 @@ The application owns the logging policy. Library code receives a `TLogger` and c
 
 == Process-wide provider
 
-Provider registration reserves one name under a lock, then releases the lock before calling the backend factory. `DefaultLogger()` returns `nil` until a factory publishes a logger. A successful registration retains the logger for the process. A failing factory releases its reservation and propagates the exception. Competing registrations leave the reserved provider in place and write a diagnostic directly to stderr, which also works before logging is configured.
+A backend calls `TLogFactory.RegisterProvider(Name, @CreateFactory)` during unit initialization. The registry reserves the provider name under a lock, releases the lock, and invokes the constructor callback once. On success it publishes and retains the returned factory. A competing registration returns `False` and writes both names to stderr before its callback runs. If construction raises or returns `nil`, the registry releases the reservation and propagates the error.
+
+`TLogFactory.Current()` returns the published factory or `nil` before publication. `DefaultLogger(Name)` delegates to that factory's `Logger(Name)` outside the registry lock. The empty name selects the root logger. The concrete factory owns logger construction and any resources used by its loggers.
 
 == From a call to a record
 
 . `At` calls the virtual `IsEnabledFor(Level, ScopeName)` once. The default delegates to `IsEnabled(Level)`. A rejected call returns a shared inert handle. It can accept the same calls as an enabled handle without invoking or retaining the supplied message function.
-. An enabled handle retains the logger, level and scope name. The named overload writes an entry with the scope name as its text before returning, even when the supplied name is empty. The unnamed overload begins silently.
-. On an enabled handle, `Log` evaluates its supplier or calls `Format` with the supplied argument list on the calling thread or fibre. Both overloads construct a `TLogRecord` with `lkMessage`, the current instant and context snapshot, then call the logger's virtual `Emit`. A backend that needs to keep the exception, text or context retains the record by copying it.
+. Each logger owns a read-only name set by its constructor. Selecting a level is silent. The handle retains the logger and the level, and each record carries the logger's name in `ScopeName`.
+. On an enabled handle, `Log` takes literal text, evaluates a supplier or calls `Format` on the calling thread or fibre. Each form constructs a `TLogRecord` with `lkMessage`, the current instant and context snapshot, then calls the logger's virtual `Emit`. A backend that needs to keep the exception, text or context retains the record by copying it.
 . `OnExit` stores a single supplier on the handle. On final release, the destructor evaluates it and emits a leave with a fresh timestamp and context. This allows elapsed scope lifetime to follow ARC aliases and stack unwinding. Destruction catches failures so a diagnostic cannot replace an exception already in flight.
 
 == Context ownership

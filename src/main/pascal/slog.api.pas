@@ -1,4 +1,4 @@
-(* Public logging interface and process-wide provider registration. At checks
+(* Named loggers, level handles and the process-wide log factory. At checks
    admission once per handle. Enabled handles can emit a leave on final release. *)
 unit Slog.Api;
 
@@ -28,26 +28,28 @@ type
 
   TLogger = class
   private
-    function CreateHandle(Level: TLogLevel; const ScopeName: string): TLogging;
+    FName: string;
   protected
     function IsEnabled(Level: TLogLevel): Boolean; virtual; abstract;
     function IsEnabledFor(Level: TLogLevel; const ScopeName: string): Boolean; virtual;
     procedure Emit(const Entry: TLogRecord); virtual; abstract;
   public
+    constructor Create(const AName: string);
+    property Name: string read FName;
     function Context(): TLogContext;
-    function At(Level: TLogLevel): TLogging; overload;
-    function At(Level: TLogLevel; const ScopeName: string): TLogging; overload;
+    function At(Level: TLogLevel): TLogging;
   end;
 
   TLogging = class
   private
     FLogger: TLogger;
     FLevel: TLogLevel;
-    FScopeName: string;
     FExitMessage: TLogMessage;
     procedure WriteRecord(Kind: TLogKind; const Text: string; Cause: Exception);
     constructor Create(ALogger: TLogger; Level: TLogLevel);
   public
+    procedure Log(const Text: string); overload;
+    procedure Log(Cause: Exception; const Text: string); overload;
     procedure Log(Message: TLogMessage); overload;
     procedure Log(Cause: Exception; Message: TLogMessage); overload;
     procedure Log(const Fmt: string; const Args: array of const); overload;
@@ -58,10 +60,20 @@ type
     destructor Destroy; override;
   end;
 
-  TLogProvider = function(): TLogger;
+  TLogFactory = class;
+  TCreateLogFactory = function(): TLogFactory;
 
-function RegisterDefaultLogProvider(const Name: string; Provider: TLogProvider): Boolean;
-function DefaultLogger(): TLogger;
+  TLogFactory = class
+  public
+    static function RegisterProvider(const Name: string; CreateFactory: TCreateLogFactory): Boolean;
+    static function Current(): TLogFactory;
+    function Logger(const Name: string = ''): TLogger; virtual; abstract;
+    procedure Flush(); virtual;
+    procedure Shutdown(); virtual;
+    function Dropped(const EmitterName: string): Int64; virtual;
+  end;
+
+function DefaultLogger(const Name: string = ''): TLogger;
 
 implementation
 
@@ -71,12 +83,25 @@ var
   Disabled: TLogging;
   ProviderLock: TCriticalSection;
   ProviderName: string;
-  RegisteredLogger: TLogger;
+  RegisteredFactory: TLogFactory;
 
-function RegisterDefaultLogProvider(const Name: string; Provider: TLogProvider): Boolean;
-var Logger: TLogger;
+procedure TLogFactory.Flush();
 begin
-  if (Name = '') or not Assigned(Provider) then
+end;
+
+procedure TLogFactory.Shutdown();
+begin
+end;
+
+function TLogFactory.Dropped(const EmitterName: string): Int64;
+begin
+  raise Exception.Create('Expected a reachable async emitter: ' + EmitterName);
+end;
+
+static function TLogFactory.RegisterProvider(const Name: string; CreateFactory: TCreateLogFactory): Boolean;
+var Factory: TLogFactory;
+begin
+  if (Name = '') or not Assigned(CreateFactory) then
     raise Exception.Create('Expected a log provider name and function');
   ProviderLock.Enter();
   try
@@ -93,8 +118,8 @@ begin
 
   { Reserve the slot before opening sinks. Provider code runs outside the lock. }
   try
-    Logger := Provider();
-    if Logger = nil then raise Exception.Create('Log provider returned no logger: ' + Name);
+    Factory := CreateFactory();
+    if Factory = nil then raise Exception.Create('Log provider returned no factory: ' + Name);
   except
     ProviderLock.Enter();
     try
@@ -106,21 +131,29 @@ begin
   end;
   ProviderLock.Enter();
   try
-    RegisteredLogger := Logger;
+    RegisteredFactory := Factory;
   finally
     ProviderLock.Leave();
   end;
   Result := True;
 end;
 
-function DefaultLogger(): TLogger;
+static function TLogFactory.Current(): TLogFactory;
 begin
   ProviderLock.Enter();
   try
-    Result := RegisteredLogger;
+    Result := RegisteredFactory;
   finally
     ProviderLock.Leave();
   end;
+end;
+
+function DefaultLogger(const Name: string): TLogger;
+var Factory: TLogFactory;
+begin
+  Factory := TLogFactory.Current();
+  if Factory = nil then Exit(nil);
+  Result := Factory.Logger(Name);
 end;
 
 constructor TLogging.Create(ALogger: TLogger; Level: TLogLevel);
@@ -139,27 +172,17 @@ begin
   Result := IsEnabled(Level);
 end;
 
-function TLogger.CreateHandle(Level: TLogLevel; const ScopeName: string): TLogging;
+constructor TLogger.Create(const AName: string);
 begin
-  if IsEnabledFor(Level, ScopeName) then
-  begin
-    Result := TLogging.Create(Self, Level);
-    Result.FScopeName := ScopeName;
-  end
-  else
-    Result := Disabled;
+  FName := AName;
 end;
 
 function TLogger.At(Level: TLogLevel): TLogging;
 begin
-  Result := CreateHandle(Level, '');
-end;
-
-function TLogger.At(Level: TLogLevel; const ScopeName: string): TLogging;
-begin
-  Result := CreateHandle(Level, ScopeName);
-  if Result.FLogger <> nil then
-    Result.WriteRecord(lkEnter, ScopeName, nil);
+  if IsEnabledFor(Level, FName) then
+    Result := TLogging.Create(Self, Level)
+  else
+    Result := Disabled;
 end;
 
 procedure TLogging.WriteRecord(Kind: TLogKind; const Text: string; Cause: Exception);
@@ -171,9 +194,20 @@ begin
   Entry.Timestamp := InstantNow();
   Entry.Exception := Cause;
   Entry.Text := Text;
-  Entry.ScopeName := FScopeName;
+  Entry.ScopeName := FLogger.Name;
   Entry.Context := CaptureLogContext();
   FLogger.Emit(Entry);
+end;
+
+procedure TLogging.Log(const Text: string);
+begin
+  Log(nil, Text);
+end;
+
+procedure TLogging.Log(Cause: Exception; const Text: string);
+begin
+  if FLogger <> nil then
+    WriteRecord(lkMessage, Text, Cause);
 end;
 
 procedure TLogging.Log(Message: TLogMessage);

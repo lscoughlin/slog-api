@@ -1,6 +1,6 @@
 = slog-api
 
-`slog-api` is the logging interface for Blaise libraries. Accept a `TLogger` from the application and put message formatting inside a supplier. The logger decides whether to evaluate it. The application can supply a `TLogger` directly or link a provider and retrieve its shared instance through `DefaultLogger()`.
+`slog-api` is the logging interface for Blaise libraries. An application links a provider and obtains a named logger with `DefaultLogger('orders')`, or supplies its own `TLogger` to a library. Write a message with `Logger.At(llInfo).Log('checkout')`. A disabled handle skips suppliers and formatting. Backends register with `Slog.Api.TLogFactory.RegisterProvider`. Applications can access the registered factory through `TLogFactory.Current()`.
 
 * link:docs/userguide.adoc[User guide] — build and run a complete example using only this package, add scoped messages and context, and implement a logger.
 * link:docs/design.adoc[Design] — record contents, admission, ARC lifetimes and context isolation.
